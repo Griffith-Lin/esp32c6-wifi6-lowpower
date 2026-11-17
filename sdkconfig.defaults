@@ -1,0 +1,6 @@
+# 官方 deep_sleep 例程的 sdkconfig.defaults
+# 关键项：唤醒时跳过 bootloader 校验，减少唤醒时间；使用内部 RC 作为 RTC 慢时钟
+CONFIG_BOOTLOADER_SKIP_VALIDATE_IN_DEEP_SLEEP=y
+CONFIG_LIBC_TIME_SYSCALL_USE_RTC_HRT=y
+CONFIG_RTC_CLK_SRC_INT_RC=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
