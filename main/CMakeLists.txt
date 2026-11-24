@@ -19,7 +19,7 @@ idf_component_register(
     #   SRCS "main.c" "another_file.c" "foo/bar.c"
     # 只有被列进 SRCS 的源文件才会被编译进最终固件。
     # -------------------------------------------------------------------------
-    SRCS "main.c"
+    SRCS "main.c" "app.c"
 
     # -------------------------------------------------------------------------
     # INCLUDE_DIRS：本组件对外提供的"头文件搜索路径"（相对于本目录）
@@ -61,5 +61,5 @@ idf_component_register(
     #   后来换成官方最小 deep_sleep 例程，只用了 esp_sleep 接口，
     #   就精简为只依赖 esp_hw_support。
     # -------------------------------------------------------------------------
-    PRIV_REQUIRES esp_hw_support
+    PRIV_REQUIRES esp_hw_support esp_timer ld_1040
 )
