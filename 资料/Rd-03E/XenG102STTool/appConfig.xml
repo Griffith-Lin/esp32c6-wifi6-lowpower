@@ -1,8 +1,0 @@
-<?xml version="1.0"?>
-<AppConfig
-	Level0DistanceCM="20"
-	Level1DistanceCM="60"
-	Level2DistanceCM="130"
-	Level3DistanceCM="200"
-	NobodyDebounceTime="1000"
-	ReportTimeMS="50" />
