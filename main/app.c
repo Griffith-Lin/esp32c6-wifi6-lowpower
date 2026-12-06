@@ -13,6 +13,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "ld-1040.h"
+#include "rd_03E.h"
 
 static const char *TAG = "app";//标签名，方便查看
 
@@ -23,12 +24,31 @@ static const char *TAG = "app";//标签名，方便查看
 /* GPIO3 回落（无人）后，持续保持低电平多久才重新入睡（微秒） */
 #define RADAR_IDLE_SLEEP_US     (10 * 1000 * 1000)   // 10 秒
 
+/*
+ * 解析雷达返回的数据（一次调用消费 UART 缓冲里当前所有完整帧）。
+ *
+ * 设计要点：
+ *   1) rd_03e_get_target() 本身是非阻塞的：每次把缓冲里所有字节喂给帧解析状态机，
+ *      解析出一帧就拿到一帧，缓冲读空即返回。因此本函数不会阻塞、不会忙等。
+ *   2) 解析出的目标（距离/手势）目前仅打印日志，后续可在此接入上报逻辑。
+ */
+static void app_poll_radar(void)
+{
+    rd_03e_target_t target;
+
+    while (rd_03e_get_target(&target)) {
+        ESP_LOGI(TAG, "Rd-03E target: distance=%u cm, gesture=0x%02x (%s)",
+                 (unsigned)target.distance_cm,
+                 target.gesture,
+                 target.gesture == RD_03E_GESTURE_DETECTED ? "detected" : "none");
+    }
+}
+
 //雷达唤醒时的业务
 static void app_handle_radar_wakeup(void)
 {
     if (ld_1040_is_person_detected()) {
         ESP_LOGI(TAG, "Person detected by LD1040");
-        /* TODO: 后续在这里接入上报逻辑（WiFi/数据上报） */
     } else {
         ESP_LOGI(TAG, "Woken but no person detected");
     }
@@ -47,6 +67,7 @@ static void app_wait_for_idle_then_sleep(void)
 {
     /* 先等 GPIO3 回落到低电平（人离开），否则一直等 */
     while (ld_1040_is_person_detected()) {
+        app_poll_radar();                       /* 唤醒期间持续解析雷达数据 */
         vTaskDelay(pdMS_TO_TICKS(50));
     }
     ESP_LOGI(TAG, "GPIO3 low (person left), start idle timer");
@@ -54,9 +75,10 @@ static void app_wait_for_idle_then_sleep(void)
     /* 从回落那一刻起，持续监测：保持低电平满 10 秒才睡，期间拉高则重新计时 */
     int64_t idle_start = esp_timer_get_time();
     while (1) {
+        app_poll_radar();                       /* 唤醒期间持续解析雷达数据 */
         if (ld_1040_is_person_detected()) {
             /* 又有人，重置计时 */
-            ESP_LOGI(TAG, "Person again, reset idle timer");
+            // ESP_LOGI(TAG, "Person again, reset idle timer");
             idle_start = esp_timer_get_time();
             vTaskDelay(pdMS_TO_TICKS(50));
             continue;

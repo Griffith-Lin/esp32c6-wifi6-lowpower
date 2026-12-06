@@ -61,5 +61,5 @@ idf_component_register(
     #   后来换成官方最小 deep_sleep 例程，只用了 esp_sleep 接口，
     #   就精简为只依赖 esp_hw_support。
     # -------------------------------------------------------------------------
-    PRIV_REQUIRES esp_hw_support esp_timer ld_1040
+    PRIV_REQUIRES esp_hw_support esp_timer ld_1040 rd_03E
 )

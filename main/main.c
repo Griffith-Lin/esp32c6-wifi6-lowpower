@@ -7,11 +7,15 @@
 
 #include "app.h"
 #include "ld-1040.h"
+#include "rd_03E.h"
+#include "rd_03E.h"
+
 
 void app_main(void)
 {
     /* 初始化驱动层 */
     ld_1040_init();
+    rd_03e_init();
     
     /*进入应用层状态机*/
     app_run();
