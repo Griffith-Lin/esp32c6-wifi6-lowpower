@@ -28,18 +28,14 @@
 void ota_check_and_upgrade(void);
 
 /*
- * OTA 任务主体：阻塞等待「触发通知」，收到后执行一次 OTA 升级。
- *   - 升级成功 → 内部 esp_restart()，不会返回
- *   - 升级失败 → 重新回到阻塞等待，不影响低功耗主线
+ * OTA 任务主体：以固定周期扫描按键状态机（长按触发 OTA）。
+ *   - 每 10ms 扫描一次按键电平，通过 4 状态消抖状态机检测长按/短按。
+ *   - 长按（超过 3 秒，释放时判定）→ 执行一次 OTA 升级。
+ *   - 升级成功 → 内部 esp_restart()，不会返回。
+ *   - 升级失败 → 回到扫描循环，不影响低功耗主线。
  *
- * 该任务由 main.c 创建，通过 ota_notify_from_isr() 从 GPIO 中断触发。
+ * 该任务由 main.c 创建。按键检测方案移植自 train1 的 ProcessKey 状态机。
  */
 void ota_task(void *pvParameter);
-
-/*
- * 从中断上下文触发 OTA 升级（供 GPIO ISR 调用）。
- * 内部使用任务通知唤醒 ota_task，仅做轻量操作，符合中断规范。
- */
-void ota_notify_from_isr(void);
 
 #endif /* OTA_H */

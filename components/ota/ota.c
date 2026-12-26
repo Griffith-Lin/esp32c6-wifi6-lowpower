@@ -15,7 +15,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_http_client.h"
 #include "esp_https_ota.h"
 
@@ -27,44 +29,126 @@ static const char *TAG = "ota";
 /* 固件下载地址（本地 HTTP 测试服务器，按需修改） */
 #define OTA_FIRMWARE_URL  "http://192.168.31.149:8000/build/sample_project.bin"
 
-/*
- * OTA 任务句柄：用于 GPIO 中断里通过任务通知唤醒本任务。
- * 在 ota_task() 内部赋值，ota_notify_from_isr() 里读取。
- */
-static TaskHandle_t s_ota_task_handle = NULL;
+/* 按键检测参数 */
+#define OTA_TRIGGER_GPIO       GPIO_NUM_9
+#define OTA_SCAN_INTERVAL_MS   10      /* 扫描周期：每 10ms 采样一次电平（对应 TIM10 的 10ms 中断） */
+#define OTA_DEBOUNCE_CNT       3       /* 去抖：连续 3 次读到相同电平才确认（=30ms） */
+#define OTA_LONG_PRESS_MS      3000    /* 长按阈值：按住超过 3 秒，释放时判为长按 */
+
+/* 按键事件（与 train1 的 KEY_EVENT_* 对齐） */
+#define OTA_KEY_EVENT_NONE         0   /* 无事件 */
+#define OTA_KEY_EVENT_PRESS        1   /* 按下确认（进入 PRESSED 瞬间） */
+#define OTA_KEY_EVENT_SHORT_PRESS  2   /* 短按（释放时判定） */
+#define OTA_KEY_EVENT_LONG_PRESS   3   /* 长按（释放时判定） */
+
+/* 按键状态机状态（与 train1 的 KeyState_t 对齐） */
+typedef enum {
+    OTA_KEY_STATE_IDLE,     /* 空闲 */
+    OTA_KEY_STATE_DEBOUNCE, /* 消抖确认中 */
+    OTA_KEY_STATE_PRESSED,  /* 已确认按下 */
+    OTA_KEY_STATE_RELEASE   /* 释放检测中 */
+} ota_key_state_t;
+
+/* 按键上下文（与 train1 的 Key_t 对齐） */
+typedef struct {
+    ota_key_state_t state;           /* 状态机当前状态 */
+    uint8_t         debounce_count;  /* 消抖计数：同一电平连续扫描次数，>=3(=30ms)才确认 */
+    uint64_t        press_start_ms;  /* 按下确认时刻的毫秒计数，用于算按压时长 */
+    uint8_t         event_flag;      /* 事件信箱：扫描置位，消费者读后清 0 */
+} ota_key_t;
+
+static ota_key_t s_ota_key = { .state = OTA_KEY_STATE_IDLE, .event_flag = OTA_KEY_EVENT_NONE };
 
 /*
- * 从中断上下文触发 OTA 升级（供 GPIO ISR 调用）。
- * 仅向 ota_task 发送一个任务通知，微秒级返回，符合中断规范。
+ * 单次按键扫描（移植自 train1 的 ProcessKey）。
+ *
+ * 状态机（4 状态，标准消抖）：
+ *   IDLE ──读到低──> DEBOUNCE ──连续3次低──> PRESSED（记录 press_start_ms，置 PRESS 事件）
+ *   DEBOUNCE ──读到高──> IDLE（抖动，作废）
+ *   PRESSED ──读到高──> RELEASE（先进释放消抖，不直接判事件）
+ *   RELEASE ──连续3次高──> 用 duration 判 SHORT/LONG_PRESS，回 IDLE
+ *   RELEASE ──又读到低──> PRESSED（又按回去了）
+ *
+ * 长按/短按在「释放时」判定：duration = 当前毫秒 - press_start_ms，
+ * duration > OTA_LONG_PRESS_MS 判长按，否则短按。事件写入 event_flag 信箱。
  */
-void ota_notify_from_isr(void)
+static void ota_key_process(void)
 {
-    if (s_ota_task_handle != NULL) {
-        BaseType_t xHigherPriorityTaskWoken = pdFALSE;
-        vTaskNotifyGiveFromISR(s_ota_task_handle, &xHigherPriorityTaskWoken);
-        /* 若唤醒了更高优先级任务，则请求上下文切换 */
-        portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
+    int level = gpio_get_level(OTA_TRIGGER_GPIO);   /* 0=按下(接GND)，1=释放 */
+
+    switch (s_ota_key.state) {
+    case OTA_KEY_STATE_IDLE:
+        if (level == 0) {
+            s_ota_key.state = OTA_KEY_STATE_DEBOUNCE;
+            s_ota_key.debounce_count = 0;
+        }
+        break;
+
+    case OTA_KEY_STATE_DEBOUNCE:        /* 按下消抖 */
+        if (level == 0) {
+            if (++s_ota_key.debounce_count >= OTA_DEBOUNCE_CNT) {
+                s_ota_key.state = OTA_KEY_STATE_PRESSED;
+                s_ota_key.press_start_ms = esp_timer_get_time() / 1000;
+                s_ota_key.event_flag = OTA_KEY_EVENT_PRESS;
+            }
+        } else {
+            s_ota_key.state = OTA_KEY_STATE_IDLE;   /* 抖动，作废 */
+            s_ota_key.debounce_count = 0;
+        }
+        break;
+
+    case OTA_KEY_STATE_PRESSED:         /* 已确认按下，检测释放 */
+        if (level == 1) {
+            s_ota_key.debounce_count = 0;
+            s_ota_key.state = OTA_KEY_STATE_RELEASE;    /* 先进释放消抖 */
+        }
+        break;
+
+    case OTA_KEY_STATE_RELEASE:         /* 释放消抖：连续3次为高才确认释放 */
+        if (level == 1) {
+            if (++s_ota_key.debounce_count >= OTA_DEBOUNCE_CNT) {
+                uint64_t duration = esp_timer_get_time() / 1000 - s_ota_key.press_start_ms;
+                s_ota_key.event_flag = (duration > OTA_LONG_PRESS_MS)
+                                     ? OTA_KEY_EVENT_LONG_PRESS : OTA_KEY_EVENT_SHORT_PRESS;
+                s_ota_key.state = OTA_KEY_STATE_IDLE;
+            }
+        } else {
+            s_ota_key.state = OTA_KEY_STATE_PRESSED;    /* 又按回去了 */
+            s_ota_key.debounce_count = 0;
+        }
+        break;
     }
 }
 
 /*
- * OTA 任务主体：阻塞等待触发通知，收到后执行一次 OTA 升级。
- * 升级成功则重启（不返回）；失败则回到阻塞等待，不影响低功耗主线。
+ * OTA 任务主体：以固定周期（10ms）扫描按键状态机，消费事件。
+ *
+ * 移植自 train1 的 key_scan_tim_ini + TIM1_UP_TIM10_IRQHandler 结构：
+ *   - train1 用 TIM10 的 10ms 中断调 ProcessKey + 消费事件；
+ *   - 这里用 FreeRTOS 任务的 vTaskDelay(10ms) 周期等价实现。
+ *
+ * 消费到 LONG_PRESS 事件 → 执行 OTA 升级；成功则重启（不返回），
+ * 失败则回到扫描循环，不影响低功耗主线。
  */
 void ota_task(void *pvParameter)
 {
-    /* 记录本任务句柄，供 ISR 发送通知 */
-    s_ota_task_handle = xTaskGetCurrentTaskHandle();
-    ESP_LOGI(TAG, "OTA task ready, waiting for trigger ...");
+    ESP_LOGI(TAG, "OTA task ready, scanning button (long press %dms) ...", OTA_LONG_PRESS_MS);
 
-    while (1) {
-        /* 阻塞等待通知（IO9 下降沿中断触发） */
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    for (;;) {
+        /* 每 10ms 推进一次按键状态机（等价 train1 的 TIM10 中断扫描） */
+        ota_key_process();
 
-        ESP_LOGI(TAG, "OTA triggered by IO9, starting upgrade ...");
+        /* 消费事件信箱 */
+        if (s_ota_key.event_flag == OTA_KEY_EVENT_LONG_PRESS) {
+            s_ota_key.event_flag = OTA_KEY_EVENT_NONE;   /* 消费事件 */
+            ESP_LOGI(TAG, "Long press detected, starting OTA upgrade ...");
+            ota_check_and_upgrade();
+        } else if (s_ota_key.event_flag == OTA_KEY_EVENT_SHORT_PRESS) {
+            s_ota_key.event_flag = OTA_KEY_EVENT_NONE;   /* 消费事件 */
+            ESP_LOGW(TAG, "Short press detected, OTA cancelled");
+        }
 
-        /* 执行升级：成功则内部重启不返回；失败则回到循环继续等待 */
-        ota_check_and_upgrade();
+        vTaskDelay(pdMS_TO_TICKS(OTA_SCAN_INTERVAL_MS));
     }
 }
 
@@ -139,4 +223,7 @@ void ota_check_and_upgrade(void)
     } else {
         ESP_LOGE(TAG, "OTA failed: %s", esp_err_to_name(err));
     }
+
+    /* 下载结束（无论成败），断开 WiFi，释放功耗，等待下一次触发 */
+    net_disconnect();
 }
