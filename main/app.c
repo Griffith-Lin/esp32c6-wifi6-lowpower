@@ -25,12 +25,26 @@ static const char *TAG = "app";//标签名，方便查看
 #define RADAR_IDLE_SLEEP_US     (10 * 1000 * 1000)   // 10 秒
 
 /*
+ * 识别到手势后的业务动作（占位）。
+ *
+ * 这里是「手势 → 动作」的唯一落点：以后无论是要上报、控制 GPIO、切状态还是
+ * 提前入睡，都只需改这一个函数，其余解析流程无需变动。
+ */
+static void app_on_gesture_detected(const rd_03e_target_t *target)
+{
+    /* TODO: 在这里写「识别到手势后要做什么」 */
+    ESP_LOGI(TAG, "GESTURE DETECTED: distance=%u cm",
+             (unsigned)target->distance_cm);
+}
+
+/*
  * 解析雷达返回的数据（一次调用消费 UART 缓冲里当前所有完整帧）。
  *
  * 设计要点：
  *   1) rd_03e_get_target() 本身是非阻塞的：每次把缓冲里所有字节喂给帧解析状态机，
  *      解析出一帧就拿到一帧，缓冲读空即返回。因此本函数不会阻塞、不会忙等。
- *   2) 解析出的目标（距离/手势）目前仅打印日志，后续可在此接入上报逻辑。
+ *   2) 解析到「有手势」的帧（gesture == RD_03E_GESTURE_DETECTED）时，回调
+ *      app_on_gesture_detected() 执行对应动作。
  */
 static void app_poll_radar(void)
 {
@@ -41,6 +55,11 @@ static void app_poll_radar(void)
                  (unsigned)target.distance_cm,
                  target.gesture,
                  target.gesture == RD_03E_GESTURE_DETECTED ? "detected" : "none");
+
+        /* 识别到手势 → 触发业务动作 */
+        if (target.gesture == RD_03E_GESTURE_DETECTED) {
+            app_on_gesture_detected(&target);
+        }
     }
 }
 
@@ -104,6 +123,9 @@ void app_run(void)
         break;
     }
 
+
+
+    
     /* 等 GPIO3 回落并持续 10 秒无人，再入睡 */
     app_wait_for_idle_then_sleep();
 
