@@ -1,7 +1,7 @@
 // 驱动层
 
+//这两个称为驱动头
 #include "ld-1040.h"
-
 #include "driver/gpio.h"
 
 
