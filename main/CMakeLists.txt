@@ -16,7 +16,7 @@ idf_component_register(
     #
     # 这里只有一个 "main.c"。如果你的 main 组件里还有别的 .c 文件，
     # 就要一起列进来，例如：
-    #   SRCS "main.c" "another_file.c" "foo/bar.c"
+    #   SRCS "ota.c" "main.c" "another_file.c" "foo/bar.c"
     # 只有被列进 SRCS 的源文件才会被编译进最终固件。
     # -------------------------------------------------------------------------
     SRCS "main.c" "app.c"
@@ -60,6 +60,9 @@ idf_component_register(
     #     PRIV_REQUIRES esp_hw_support esp_timer esp_driver_gpio
     #   后来换成官方最小 deep_sleep 例程，只用了 esp_sleep 接口，
     #   就精简为只依赖 esp_hw_support。
+
+    #日志功能的组件名是 log
+
     # -------------------------------------------------------------------------
-    PRIV_REQUIRES esp_hw_support esp_timer ld_1040 rd_03E
+    PRIV_REQUIRES esp_hw_support esp_timer log esp_driver_gpio ld_1040 rd_03E ota net
 )

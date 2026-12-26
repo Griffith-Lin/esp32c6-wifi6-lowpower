@@ -14,6 +14,7 @@
 #include "esp_timer.h"
 #include "ld-1040.h"
 #include "rd_03E.h"
+#include "net.h"
 
 static const char *TAG = "app";//标签名，方便查看
 
@@ -51,15 +52,27 @@ static void app_poll_radar(void)
     rd_03e_target_t target;
 
     while (rd_03e_get_target(&target)) {
-        ESP_LOGI(TAG, "Rd-03E target: distance=%u cm, gesture=0x%02x (%s)",
-                 (unsigned)target.distance_cm,
-                 target.gesture,
-                 target.gesture == RD_03E_GESTURE_DETECTED ? "detected" : "none");
-
-        /* 识别到手势 → 触发业务动作 */
+        /* 逐帧日志已关闭（避免刷屏），仅在识别到手势时打印业务日志 */
         if (target.gesture == RD_03E_GESTURE_DETECTED) {
             app_on_gesture_detected(&target);
         }
+    }
+}
+
+/*
+ * 运行心跳日志：每隔约 1 秒打印一条，证明系统在正常运转。
+ *
+ * 用 esp_timer_get_time() 判断距上次打印是否已满 1 秒（1e6 微秒），
+ * 避免依赖某个固定循环节奏——无论上层以多快/多慢调用本函数，都稳定每秒输出一次。
+ */
+static void app_heartbeat(void)
+{
+    static int64_t s_last_beat_us = 0;
+
+    int64_t now = esp_timer_get_time();
+    if (now - s_last_beat_us >= 1 * 1000 * 1000) {
+        s_last_beat_us = now;
+        ESP_LOGI(TAG, "system running ...");
     }
 }
 
@@ -87,6 +100,7 @@ static void app_wait_for_idle_then_sleep(void)
     /* 先等 GPIO3 回落到低电平（人离开），否则一直等 */
     while (ld_1040_is_person_detected()) {
         app_poll_radar();                       /* 唤醒期间持续解析雷达数据 */
+        app_heartbeat();                        /* 每秒输出一条运行心跳 */
         vTaskDelay(pdMS_TO_TICKS(50));
     }
     ESP_LOGI(TAG, "GPIO3 low (person left), start idle timer");
@@ -95,6 +109,7 @@ static void app_wait_for_idle_then_sleep(void)
     int64_t idle_start = esp_timer_get_time();
     while (1) {
         app_poll_radar();                       /* 唤醒期间持续解析雷达数据 */
+        app_heartbeat();                        /* 每秒输出一条运行心跳 */
         if (ld_1040_is_person_detected()) {
             /* 又有人，重置计时 */
             // ESP_LOGI(TAG, "Person again, reset idle timer");
@@ -112,6 +127,11 @@ static void app_wait_for_idle_then_sleep(void)
 
 void app_run(void)
 {
+    /* 唤醒即连网：进入业务前先建立 WiFi 连接（失败不阻断低功耗主线） */
+    if (net_connect() != ESP_OK) {
+        ESP_LOGW(TAG, "Wake-up WiFi connect failed, continue without network");
+    }
+
     /*根据唤醒原因分发（业务骨架） */
     switch (esp_sleep_get_wakeup_cause()) {
     case ESP_SLEEP_WAKEUP_EXT1:
@@ -131,6 +151,9 @@ void app_run(void)
 
     /* 只用配置一次唤醒源（GPIO3 电平唤醒） */
     app_setup_radar_wakeup();
+
+    /* 用完即断网：入睡前断开 WiFi，释放功耗 */
+    net_disconnect();
 
     /* 进入 deep sleep */
     ESP_LOGI(TAG, "Entering deep sleep ...");
