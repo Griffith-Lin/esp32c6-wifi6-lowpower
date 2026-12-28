@@ -60,7 +60,7 @@ static void app_poll_radar(void)
 }
 
 /*
- * 运行心跳日志：每隔约 1 秒打印一条，证明系统在正常运转。
+ * 运行心跳日志：每隔约  秒打印一条，证明系统在正常运转。
  *
  * 用 esp_timer_get_time() 判断距上次打印是否已满 1 秒（1e6 微秒），
  * 避免依赖某个固定循环节奏——无论上层以多快/多慢调用本函数，都稳定每秒输出一次。
@@ -70,7 +70,7 @@ static void app_heartbeat(void)
     static int64_t s_last_beat_us = 0;
 
     int64_t now = esp_timer_get_time();
-    if (now - s_last_beat_us >= 1 * 1000 * 1000) {
+    if (now - s_last_beat_us >= 1 * 1000 * 1000 * 10) {
         s_last_beat_us = now;
         ESP_LOGI(TAG, "system running ...");
     }
