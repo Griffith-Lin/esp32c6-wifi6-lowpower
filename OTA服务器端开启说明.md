@@ -26,10 +26,20 @@ netsh advfirewall firewall add rule name="OTA HTTP 8000" dir=in action=allow pro
 ## 三、验证
 
 1. 查电脑真实 IP：`ipconfig`，认准「无线局域网适配器 WLAN」的 IPv4（注意有 VMware/Hyper-V 虚拟网卡干扰判断）。
+
+   无线局域网适配器 WLAN:
+
+      连接特定的 DNS 后缀 . . . . . . . :
+      本地链接 IPv6 地址. . . . . . . . : fe80::be58:5d54:8cc7:d9%16
+      IPv4 地址 . . . . . . . . . . . . : **192.168.31.150**  **这个**
+      子网掩码  . . . . . . . . . . . . : 255.255.255.0
+      默认网关. . . . . . . . . . . . . : 192.168.31.1
+
 2. 确认固件 URL 与 `components/ota/ota.c` 中的 `OTA_FIRMWARE_URL` 一致，当前为：
    ```
    http://192.168.31.149:8000/build/sample_project.bin
    ```
+
 3. 浏览器访问该 URL，返回 200 且文件约 1MB 即正常。
 
 ## 四、触发 OTA
